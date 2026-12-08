@@ -35,9 +35,25 @@ then
   exit 1;
 fi
 
+# Set to "true" to copy the canonical env's DB and files on every push, as
+# post-code-deploy does, instead of only building.
+ACQUIA_COPY_ON_CODE_UPDATE=false
+
+# A project can override these defaults in scripts/custom/hooks-config.sh.
+# bashkeys.sh is sourced after it, so a value set there wins for that env.
+HOOKS_CONFIG="$( dirname "$0" )/../../../scripts/custom/hooks-config.sh"
+if [ -f "$HOOKS_CONFIG" ]; then
+  source "$HOOKS_CONFIG"
+fi
+
 # Grab Keys
 # @see https://docs.acquia.com/acquia-cloud-platform/manage-apps/files/system-files/private
 source /mnt/gfs/home/$site/$target_env/nobackup/bashkeys.sh
+
+if [ "$ACQUIA_COPY_ON_CODE_UPDATE" == "true" ]; then
+  echo "ACQUIA_COPY_ON_CODE_UPDATE is set. Running the post-code-deploy build, which also copies data from the canonical env."
+  exec "$( dirname "$0" )/../post-code-deploy/build.sh" "$@"
+fi
 
 if [ -z "$ACQUIACLI_KEY" ] || [ -z "$ACQUIACLI_SECRET" ]
 then
