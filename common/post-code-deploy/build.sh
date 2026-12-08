@@ -40,6 +40,9 @@ ACQUIA_CANONICAL_ENV="prod"
 # The name of the primary database you want to back up when pushing to the
 # canonical environment. This is USUALLY the same as the site's name.
 ACQUIA_DATABASE_NAME="$site"
+# Max seconds to wait for the DB and files copies from the canonical env. A
+# large DB copy can take well over ACLI_MAX_TIMEOUT's 600s default.
+ACQUIA_COPY_TIMEOUT=3600
 
 # Grab Keys
 # @see https://docs.acquia.com/acquia-cloud-platform/manage-apps/files/system-files/private
@@ -66,26 +69,60 @@ $acli auth:login -k "$ACQUIACLI_KEY" -s "$ACQUIACLI_SECRET"
 
 # If we aren't on the cononical env, pull in cononical's db and files
 if [ "$target_env" != "$ACQUIA_CANONICAL_ENV" ]; then
-  echo "Sync DB from $ACQUIA_CANONICAL_ENV to $target_env"
-  TMP_FILE=$(mktemp --suffix=.json)
-  $acli api:environments:database-copy "$site.$target_env" "$ACQUIA_DATABASE_NAME" "$site.$ACQUIA_CANONICAL_ENV" > "$TMP_FILE"
-  ACLI_COMMAND="$acli" php "$HELPER_SCRIPT_PATH/wait-for-notification.php" "$TMP_FILE" &
+  FILES_PID=""
+
+  # Each copy's task response is kept on shared storage, so a later hook run
+  # (e.g. one whose previous run aborted mid-copy) waits on a copy that is
+  # still going instead of starting a second one over it.
+  TASK_DIR="/mnt/gfs/home/$site/$target_env/nobackup"
+  DB_TASK_FILE="$TASK_DIR/db-copy-task.json"
+  FILES_TASK_FILE="$TASK_DIR/files-copy-task.json"
+
+  copy_in_progress() {
+    local status
+    status="$( ACLI_COMMAND="$acli" php "$HELPER_SCRIPT_PATH/get-task-status.php" "$1" )"
+    # An unreadable status means there is nothing to wait on.
+    [ -n "$status" ] && [ "$status" != "completed" ] && [ "$status" != "failed" ]
+  }
+
+  if copy_in_progress "$DB_TASK_FILE"; then
+    echo "A DB copy from $ACQUIA_CANONICAL_ENV to $target_env is already running. Waiting for it instead of starting another."
+  else
+    echo "Sync DB from $ACQUIA_CANONICAL_ENV to $target_env"
+    $acli api:environments:database-copy "$site.$target_env" "$ACQUIA_DATABASE_NAME" "$site.$ACQUIA_CANONICAL_ENV" > "$DB_TASK_FILE"
+  fi
+  ACLI_MAX_TIMEOUT=$ACQUIA_COPY_TIMEOUT ACLI_COMMAND="$acli" php "$HELPER_SCRIPT_PATH/wait-for-notification.php" "$DB_TASK_FILE" &
   DB_PID=$!
   echo "Job running as pid: $DB_PID"
 
-  echo "Sync files from $ACQUIA_CANONICAL_ENV to $target_env"
-  CANONICAL_UUID="$( ACLI_COMMAND="$acli" php "$HELPER_SCRIPT_PATH/get-env-uuid.php" "$site.$ACQUIA_CANONICAL_ENV" )"
-  if [ -z "$CANONICAL_UUID" ]; then
-    echo "Couldn't sync over files because we couldn't get the canonical envs uuid."
-  else
-    TMP_FILE=$(mktemp --suffix=.json)
-    $acli api:environments:file-copy "$site.$target_env" --source "$CANONICAL_UUID" > "$TMP_FILE"
-    ACLI_COMMAND="$acli" php "$HELPER_SCRIPT_PATH/wait-for-notification.php" "$TMP_FILE" &
+  if copy_in_progress "$FILES_TASK_FILE"; then
+    echo "A files copy from $ACQUIA_CANONICAL_ENV to $target_env is already running. Waiting for it instead of starting another."
+    ACLI_MAX_TIMEOUT=$ACQUIA_COPY_TIMEOUT ACLI_COMMAND="$acli" php "$HELPER_SCRIPT_PATH/wait-for-notification.php" "$FILES_TASK_FILE" &
     FILES_PID=$!
     echo "Job running as pid: $FILES_PID"
+  else
+    echo "Sync files from $ACQUIA_CANONICAL_ENV to $target_env"
+    CANONICAL_UUID="$( ACLI_COMMAND="$acli" php "$HELPER_SCRIPT_PATH/get-env-uuid.php" "$site.$ACQUIA_CANONICAL_ENV" )"
+    if [ -z "$CANONICAL_UUID" ]; then
+      echo "Couldn't sync over files because we couldn't get the canonical envs uuid."
+    else
+      $acli api:environments:file-copy "$site.$target_env" --source "$CANONICAL_UUID" > "$FILES_TASK_FILE"
+      ACLI_MAX_TIMEOUT=$ACQUIA_COPY_TIMEOUT ACLI_COMMAND="$acli" php "$HELPER_SCRIPT_PATH/wait-for-notification.php" "$FILES_TASK_FILE" &
+      FILES_PID=$!
+      echo "Job running as pid: $FILES_PID"
+    fi
   fi
-  wait "$DB_PID"
-  wait "$FILES_PID"
+
+  # Building on a DB that is still being replaced runs updb/cim/deploy hooks
+  # against tables that disappear mid-run, so stop instead.
+  if ! wait "$DB_PID"; then
+    echo "The DB copy from $ACQUIA_CANONICAL_ENV to $target_env did not complete. Aborting the build."
+    exit 1
+  fi
+  # Missing files only break images, so a failed file copy doesn't stop the build.
+  if [ -n "$FILES_PID" ] && ! wait "$FILES_PID"; then
+    echo "The files copy from $ACQUIA_CANONICAL_ENV to $target_env did not complete. Continuing the build."
+  fi
 else
   # Backing up current environment.
   echo "Backup $target_env DB"

@@ -26,6 +26,8 @@ Both hooks share these steps:
 In addition to the shared steps, `post-code-deploy` also **syncs data** from the canonical environment (default: `prod`):
 
 - On non-canonical environments: copies the database and files from `prod` (runs concurrently).
+  - The build waits for both copies. If the database copy fails or doesn't finish within `ACQUIA_COPY_TIMEOUT`, the hook stops before running any deploy commands. A failed files copy is reported and the build continues.
+  - Each copy's task is saved in `/mnt/gfs/home/{site}/{environment}/nobackup/` (`db-copy-task.json`, `files-copy-task.json`). If a copy from an earlier hook run is still in progress, the hook waits for it instead of starting another.
 - On the canonical environment: creates a database backup before deploying.
 
 ### Default Deploy Script
@@ -77,8 +79,11 @@ Generate API tokens at: https://docs.acquia.com/cloud-platform/develop/api/auth/
 |---|---|---|
 | `ACQUIA_CANONICAL_ENV` | `prod` | Environment to sync database and files from |
 | `ACQUIA_DATABASE_NAME` | `$site` | Database name to backup/copy |
-| `ACLI_MAX_TIMEOUT` | `600` | Max seconds to wait for async API operations |
+| `ACQUIA_COPY_TIMEOUT` | `3600` | Max seconds to wait for the database and files copies |
+| `ACLI_MAX_TIMEOUT` | `600` | Max seconds to wait for other async API operations |
 | `ACLI_DELAY` | `15` | Seconds between API status checks |
+
+`bashkeys.sh` is sourced after the defaults are set, so you can override `ACQUIA_CANONICAL_ENV`, `ACQUIA_DATABASE_NAME` and `ACQUIA_COPY_TIMEOUT` there.
 
 These variables are not present in `post-code-update` as it does not perform data sync.
 
@@ -124,4 +129,5 @@ rm /mnt/gfs/home/mysite/dev/nobackup/skipbuild
 | `helper/deploy.sh` | Default Drupal deployment commands |
 | `helper/get-env-uuid.php` | Retrieves an environment UUID via ACLI |
 | `helper/get-env-domains.php` | Retrieves active domains for an environment |
-| `helper/wait-for-notification.php` | Polls async Acquia API operations until completion |
+| `helper/get-task-status.php` | Prints the current status of a saved async task |
+| `helper/wait-for-notification.php` | Polls async Acquia API operations until completion; exits non-zero if the task fails or times out |
