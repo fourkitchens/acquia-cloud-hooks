@@ -30,6 +30,10 @@ In addition to the shared steps, `post-code-deploy` also **syncs data** from the
   - Each copy's task is saved in `/mnt/gfs/home/{site}/{environment}/nobackup/` (`db-copy-task.json`, `files-copy-task.json`). If a copy from an earlier hook run is still in progress, the hook waits for it instead of starting another.
 - On the canonical environment: creates a database backup before deploying.
 
+### post-code-update data sync (opt-in)
+
+By default `post-code-update` doesn't sync data, so pushes keep each environment's database and files. To copy them from the canonical environment on every push as well, set `ACQUIA_COPY_ON_CODE_UPDATE=true` (see [Configuration Variables](#3-configuration-variables)). `post-code-update` then runs `common/post-code-deploy/build.sh` instead of its own steps.
+
 ### Default Deploy Script
 
 `helper/deploy.sh` runs the standard Drupal deployment sequence:
@@ -83,9 +87,22 @@ Generate API tokens at: https://docs.acquia.com/cloud-platform/develop/api/auth/
 | `ACLI_MAX_TIMEOUT` | `600` | Max seconds to wait for other async API operations |
 | `ACLI_DELAY` | `15` | Seconds between API status checks |
 
-`bashkeys.sh` is sourced after the defaults are set, so you can override `ACQUIA_CANONICAL_ENV`, `ACQUIA_DATABASE_NAME` and `ACQUIA_COPY_TIMEOUT` there.
+**`common/post-code-update/build.sh`**:
 
-These variables are not present in `post-code-update` as it does not perform data sync.
+| Variable | Default | Description |
+|---|---|---|
+| `ACQUIA_COPY_ON_CODE_UPDATE` | `false` | Set to `true` to sync data on every push by running `post-code-deploy` |
+
+Override these defaults in either place. Both are plain bash files that the hooks source:
+
+1. **`scripts/custom/hooks-config.sh`** in your project root. It's committed, so the setting is reviewed and ships with the code. The hook passes the environment name as `$target_env`, so you can set per-environment values:
+   ```bash
+   ACQUIA_COPY_ON_CODE_UPDATE=true
+   if [ "$target_env" == "prod" ]; then
+     ACQUIA_COPY_ON_CODE_UPDATE=false
+   fi
+   ```
+2. **`bashkeys.sh`** on the environment. It's sourced after `hooks-config.sh`, so a value set there wins for that environment.
 
 ## Skipping a Build
 

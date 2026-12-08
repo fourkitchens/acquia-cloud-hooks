@@ -44,6 +44,13 @@ ACQUIA_DATABASE_NAME="$site"
 # large DB copy can take well over ACLI_MAX_TIMEOUT's 600s default.
 ACQUIA_COPY_TIMEOUT=3600
 
+# A project can override these defaults in scripts/custom/hooks-config.sh.
+# bashkeys.sh is sourced after it, so a value set there wins for that env.
+HOOKS_CONFIG="$( dirname "$0" )/../../../scripts/custom/hooks-config.sh"
+if [ -f "$HOOKS_CONFIG" ]; then
+  source "$HOOKS_CONFIG"
+fi
+
 # Grab Keys
 # @see https://docs.acquia.com/acquia-cloud-platform/manage-apps/files/system-files/private
 source /mnt/gfs/home/$site/$target_env/nobackup/bashkeys.sh
